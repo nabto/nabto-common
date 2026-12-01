@@ -2136,4 +2136,85 @@ BOOST_AUTO_TEST_CASE(observe_sequence_number_wraps_at_24_bits)
     BOOST_TEST(s.observerCount() == 1u);
 }
 
+// Routes sharing prefixes, with parameters at several levels, end up in
+// one tree which routes each path to its own resource, and destroying
+// the server frees every node, path segment and parameter name.
+BOOST_AUTO_TEST_CASE(router_tree_routes_and_is_freed)
+{
+    size_t allocationsBefore = liveAllocations;
+    struct nabto_coap_server server;
+    BOOST_REQUIRE(nabto_coap_server_init(&server, NULL, &countingAllocator) == NABTO_COAP_ERROR_OK);
+    struct nabto_coap_server_resource* resource = NULL;
+    int abc = 0, abcPost = 0, aIdX = 0, aIdYZ = 0, q = 0;
+
+    const char* pathAbc[] = { "a", "b", "c", NULL };
+    const char* pathAIdX[] = { "a", "{id}", "x", NULL };
+    const char* pathAIdYZ[] = { "a", "{id}", "y", "{z}", NULL };
+    const char* pathQ[] = { "q", NULL };
+    BOOST_REQUIRE(nabto_coap_server_add_resource(&server, NABTO_COAP_CODE_GET, pathAbc, &unusedHandler, &abc, &resource) == NABTO_COAP_ERROR_OK);
+    struct nabto_coap_server_resource* abcResource = resource;
+    BOOST_REQUIRE(nabto_coap_server_add_resource(&server, NABTO_COAP_CODE_POST, pathAbc, &unusedHandler, &abcPost, &resource) == NABTO_COAP_ERROR_OK);
+    BOOST_TEST(resource != abcResource);
+    BOOST_REQUIRE(nabto_coap_server_add_resource(&server, NABTO_COAP_CODE_GET, pathAIdX, &unusedHandler, &aIdX, &resource) == NABTO_COAP_ERROR_OK);
+    BOOST_REQUIRE(nabto_coap_server_add_resource(&server, NABTO_COAP_CODE_GET, pathAIdYZ, &unusedHandler, &aIdYZ, &resource) == NABTO_COAP_ERROR_OK);
+    BOOST_REQUIRE(nabto_coap_server_add_resource(&server, NABTO_COAP_CODE_PUT, pathQ, &unusedHandler, &q, &resource) == NABTO_COAP_ERROR_OK);
+
+    // Adding the same route again reuses the existing node.
+    BOOST_REQUIRE(nabto_coap_server_add_resource(&server, NABTO_COAP_CODE_GET, pathAbc, &unusedHandler, &abc, &resource) == NABTO_COAP_ERROR_OK);
+    BOOST_TEST(resource == abcResource);
+
+    const char* lookupAbc[] = { "a", "b", "c", NULL };
+    const char* lookupAIdX[] = { "a", "42", "x", NULL };
+    const char* lookupAIdYZ[] = { "a", "42", "y", "7", NULL };
+    const char* lookupQ[] = { "q", NULL };
+    const char* lookupMissing[] = { "a", "b", NULL };
+    BOOST_TEST(nabto_coap_server_find_resource_data(&server, NABTO_COAP_CODE_GET, lookupAbc, NULL) == &abc);
+    BOOST_TEST(nabto_coap_server_find_resource_data(&server, NABTO_COAP_CODE_POST, lookupAbc, NULL) == &abcPost);
+    BOOST_TEST(nabto_coap_server_find_resource_data(&server, NABTO_COAP_CODE_GET, lookupAIdX, NULL) == &aIdX);
+    BOOST_TEST(nabto_coap_server_find_resource_data(&server, NABTO_COAP_CODE_GET, lookupAIdYZ, NULL) == &aIdYZ);
+    BOOST_TEST(nabto_coap_server_find_resource_data(&server, NABTO_COAP_CODE_PUT, lookupQ, NULL) == &q);
+    BOOST_TEST(nabto_coap_server_find_resource_data(&server, NABTO_COAP_CODE_GET, lookupMissing, NULL) == (void*)NULL);
+
+    nabto_coap_server_destroy(&server);
+    BOOST_TEST(liveAllocations == allocationsBefore);
+}
+
+// The router is built and freed without recursion, so the depth of a
+// route is not limited by the stack.
+BOOST_AUTO_TEST_CASE(deep_route_is_added_and_freed)
+{
+    size_t allocationsBefore = liveAllocations;
+    struct nabto_coap_server server;
+    BOOST_REQUIRE(nabto_coap_server_init(&server, NULL, &countingAllocator) == NABTO_COAP_ERROR_OK);
+
+    const size_t depth = 100000;
+    std::vector<std::string> segments;
+    std::vector<std::string> values;
+    for (size_t i = 0; i < depth; i++) {
+        if (i % 2 == 0) {
+            segments.push_back("s" + std::to_string(i));
+            values.push_back(segments.back());
+        } else {
+            segments.push_back("{p" + std::to_string(i) + "}");
+            values.push_back("v" + std::to_string(i));
+        }
+    }
+    std::vector<const char*> path;
+    std::vector<const char*> lookup;
+    for (size_t i = 0; i < depth; i++) {
+        path.push_back(segments[i].c_str());
+        lookup.push_back(values[i].c_str());
+    }
+    path.push_back(NULL);
+    lookup.push_back(NULL);
+
+    int data = 0;
+    struct nabto_coap_server_resource* resource = NULL;
+    BOOST_REQUIRE(nabto_coap_server_add_resource(&server, NABTO_COAP_CODE_GET, path.data(), &unusedHandler, &data, &resource) == NABTO_COAP_ERROR_OK);
+    BOOST_TEST(nabto_coap_server_find_resource_data(&server, NABTO_COAP_CODE_GET, lookup.data(), NULL) == &data);
+
+    nabto_coap_server_destroy(&server);
+    BOOST_TEST(liveAllocations == allocationsBefore);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
