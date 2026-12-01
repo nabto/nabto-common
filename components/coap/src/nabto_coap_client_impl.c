@@ -181,6 +181,13 @@ void nabto_coap_client_handle_callback(struct nabto_coap_client* client)
                 iterator->endHandler(iterator, iterator->endHandlerUserData);
             } else {
                 iterator->state = NABTO_COAP_CLIENT_REQUEST_STATE_DONE;
+                if (iterator->status == NABTO_COAP_CLIENT_STATUS_OBSERVE_NOTIFICATION) {
+                    // An earlier notification left this status. The request
+                    // is now done (e.g. the response to a deregister), so its
+                    // final callback must report OK, not one more
+                    // notification, or the user keeps waiting for more.
+                    iterator->status = NABTO_COAP_CLIENT_STATUS_OK;
+                }
                 iterator->endHandler(iterator, iterator->endHandlerUserData);
             }
             // This potentially modifies the iterator if the user

@@ -895,4 +895,29 @@ BOOST_AUTO_TEST_CASE(notification_before_the_callback_replaces_the_pending_one)
     }
 }
 
+BOOST_AUTO_TEST_CASE(deregister_ends_with_status_ok)
+{
+    // After notifications, the response to a deregister must end the request
+    // with status OK, as nabto_coap_client_request_observe_deregister
+    // documents. It used to keep OBSERVE_NOTIFICATION from the last
+    // notification, so the user could not tell the observation had ended.
+    TestClient c;
+    nabto_coap_client_request_observe(c.request);
+    SentMessage req = c.sendRequest();
+    BOOST_TEST(c.handlePacket(ResponseBuilder(NABTO_COAP_TYPE_ACK, NABTO_COAP_CODE_CONTENT, req.messageId, req.token).observe(0).payload("0").build()) == NABTO_COAP_CLIENT_STATUS_OK);
+    BOOST_TEST(c.runCallback());
+    BOOST_TEST(c.endStatus == NABTO_COAP_CLIENT_STATUS_OBSERVE_NOTIFICATION);
+
+    nabto_coap_client_request_observe_deregister(c.request);
+    std::vector<SentMessage> sent = c.drain();
+    BOOST_REQUIRE(sent.size() == 1);
+    BOOST_TEST(sent[0].type == NABTO_COAP_TYPE_CON);
+
+    BOOST_TEST(c.handlePacket(ResponseBuilder(NABTO_COAP_TYPE_ACK, NABTO_COAP_CODE_CONTENT, sent[0].messageId, sent[0].token).payload("bye").build()) == NABTO_COAP_CLIENT_STATUS_OK);
+    BOOST_TEST(c.runCallback());
+    BOOST_TEST(c.endHandlerCalls == 2u);
+    BOOST_TEST(c.endStatus == NABTO_COAP_CLIENT_STATUS_OK);
+    BOOST_TEST(c.request->state == NABTO_COAP_CLIENT_REQUEST_STATE_DONE);
+}
+
 BOOST_AUTO_TEST_SUITE_END()
