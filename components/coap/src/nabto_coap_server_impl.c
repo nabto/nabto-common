@@ -773,27 +773,10 @@ static bool nabto_coap_server_parameter_name_length(const char* segment, size_t*
 
 nabto_coap_error nabto_coap_server_add_resource_into_tree(struct nabto_coap_server* server, struct nabto_coap_router_node* parent, nabto_coap_code method, const char** path, nabto_coap_server_resource_handler handler, void* userData, struct nabto_coap_server_resource** userRes)
 {
-    if (*path == NULL) {
-        struct nabto_coap_server_resource* resource = NULL;
-        if (method == NABTO_COAP_CODE_GET) {
-            resource = &parent->getHandler;
-        } else if (method == NABTO_COAP_CODE_POST) {
-            resource = &parent->postHandler;
-        } else if (method == NABTO_COAP_CODE_PUT) {
-            resource = &parent->putHandler;
-        } else if (method == NABTO_COAP_CODE_DELETE) {
-            resource = &parent->deleteHandler;
-        } else {
-        }
-        if (resource) {
-            resource->handler = handler;
-            resource->handlerUserData = userData;
-            *userRes = resource;
-        }
-    } else {
+    // build the tree one path segment at a time
+    while (*path != NULL) {
         const char* segment = *path;
         struct nabto_coap_router_node* child;
-        // build further tree
         if (*segment == '{') {
             // this is a parameter
             size_t nameLength;
@@ -842,8 +825,25 @@ nabto_coap_error nabto_coap_server_add_resource_into_tree(struct nabto_coap_serv
             }
             child = pathSegment->node;
         }
+        parent = child;
+        path++;
+    }
 
-        return nabto_coap_server_add_resource_into_tree(server, child, method, path+1, handler, userData, userRes);
+    struct nabto_coap_server_resource* resource = NULL;
+    if (method == NABTO_COAP_CODE_GET) {
+        resource = &parent->getHandler;
+    } else if (method == NABTO_COAP_CODE_POST) {
+        resource = &parent->postHandler;
+    } else if (method == NABTO_COAP_CODE_PUT) {
+        resource = &parent->putHandler;
+    } else if (method == NABTO_COAP_CODE_DELETE) {
+        resource = &parent->deleteHandler;
+    } else {
+    }
+    if (resource) {
+        resource->handler = handler;
+        resource->handlerUserData = userData;
+        *userRes = resource;
     }
     return NABTO_COAP_ERROR_OK;
 }
@@ -1271,20 +1271,49 @@ struct nabto_coap_router_node* nabto_coap_router_node_new(struct nabto_coap_serv
     return node;
 }
 
+/**
+ * Move the children of child up into node, so child can be freed without
+ * freeing its subtree. node must not have a parameter.
+ */
+static void nabto_coap_router_node_adopt_children(struct nabto_coap_router_node* node, struct nabto_coap_router_node* child)
+{
+    node->parameter = child->parameter;
+
+    struct nabto_coap_router_path_segment* childSentinel = &child->pathSegmentsSentinel;
+    if (childSentinel->next != childSentinel) {
+        struct nabto_coap_router_path_segment* first = childSentinel->next;
+        struct nabto_coap_router_path_segment* last = childSentinel->prev;
+        struct nabto_coap_router_path_segment* sentinel = &node->pathSegmentsSentinel;
+        first->prev = sentinel->prev;
+        sentinel->prev->next = first;
+        last->next = sentinel;
+        sentinel->prev = last;
+    }
+}
+
 void nabto_coap_router_node_free(struct nabto_coap_server* server, struct nabto_coap_router_node* node)
 {
-    if (node->parameter.name != NULL) {
-        nabto_coap_router_node_free(server, node->parameter.node);
-        server->allocator.free(node->parameter.name);
-    }
-
-    struct nabto_coap_router_path_segment* iterator = node->pathSegmentsSentinel.next;
-    while (iterator != &node->pathSegmentsSentinel) {
-        struct nabto_coap_router_path_segment* current = iterator;
-        iterator = iterator->next;
-        nabto_coap_router_node_free(server, current->node);
-        server->allocator.free(current->segment);
-        server->allocator.free(current);
+    // Free the tree without recursion: detach one child of node at a time,
+    // move the child's own children up into node and free the child.
+    for (;;) {
+        struct nabto_coap_router_node* child;
+        if (node->parameter.name != NULL) {
+            child = node->parameter.node;
+            server->allocator.free(node->parameter.name);
+            node->parameter.name = NULL;
+            node->parameter.node = NULL;
+        } else if (node->pathSegmentsSentinel.next != &node->pathSegmentsSentinel) {
+            struct nabto_coap_router_path_segment* current = node->pathSegmentsSentinel.next;
+            current->prev->next = current->next;
+            current->next->prev = current->prev;
+            child = current->node;
+            server->allocator.free(current->segment);
+            server->allocator.free(current);
+        } else {
+            break;
+        }
+        nabto_coap_router_node_adopt_children(node, child);
+        server->allocator.free(child);
     }
 
     server->allocator.free(node);
