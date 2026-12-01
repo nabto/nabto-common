@@ -5,7 +5,7 @@
 // decoding, so it is using the default calloc/free allocations.
 #include <stdlib.h>
 
-struct nabto_coap_client_response* nabto_coap_client_test_create_response()
+struct nabto_coap_client_response* nabto_coap_client_test_create_response(void)
 {
     struct nabto_coap_client_response* response = (struct nabto_coap_client_response*)calloc(1, sizeof(struct nabto_coap_client_response));
     return response;

@@ -32,8 +32,8 @@ void nabto_stream_remove_segment_from_recv_list(struct nabto_stream_recv_segment
 
 // wall clock timestamps used to calculate rtt, srtt, rto
 
-nabto_stream_stamp nabto_stream_stamp_infinite();
-nabto_stream_stamp nabto_stream_stamp_now();
+nabto_stream_stamp nabto_stream_stamp_infinite(void);
+nabto_stream_stamp nabto_stream_stamp_now(void);
 nabto_stream_stamp nabto_stream_get_stamp(struct nabto_stream* stream);
 nabto_stream_stamp nabto_stream_get_future_stamp(struct nabto_stream* stream, uint32_t milliseconds);
 

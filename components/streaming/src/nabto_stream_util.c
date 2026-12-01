@@ -121,14 +121,14 @@ void nabto_stream_remove_segment_from_recv_list(struct nabto_stream_recv_segment
     segment->prev = segment;
 }
 
-nabto_stream_stamp nabto_stream_stamp_infinite()
+nabto_stream_stamp nabto_stream_stamp_infinite(void)
 {
     nabto_stream_stamp stamp;
     stamp.type = NABTO_STREAM_STAMP_INFINITE;
     return stamp;
 }
 
-nabto_stream_stamp nabto_stream_stamp_now()
+nabto_stream_stamp nabto_stream_stamp_now(void)
 {
     nabto_stream_stamp stamp;
     stamp.type = NABTO_STREAM_STAMP_NOW;
