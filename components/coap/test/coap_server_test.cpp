@@ -1922,6 +1922,40 @@ BOOST_AUTO_TEST_CASE(notification_is_kept_when_its_header_does_not_fit)
     BOOST_TEST(s.observerCount() == 1u);
 }
 
+// A buffer which fits the header but not the Observe or Content-Format
+// option left the notification queued like one whose header did not
+// fit, and the observers after it starved. It never fits, so it ends
+// the observation like an oversized payload; the final notification is
+// only the header, so it is sent in the same call.
+BOOST_AUTO_TEST_CASE(notification_whose_options_do_not_fit_ends_the_observation)
+{
+    // The header with the token "t1" is 6 bytes, Observe 2 more and
+    // Content-Format 1 more.
+    for (size_t size : { 6, 8 }) {
+        TestServer s;
+        s.registerObserver("t1", 0x1a01);
+        s.respond(s.request, NABTO_COAP_CODE_CONTENT);
+        s.request = NULL;
+
+        const std::string notification = "hello";
+        BOOST_REQUIRE(nabto_coap_server_resource_notify(&s.requests, s.getResource, NABTO_COAP_CODE_CONTENT, 0, notification.data(), notification.size()) == NABTO_COAP_ERROR_OK);
+        BOOST_TEST(s.sendInto(size) != (uint8_t*)NULL);
+        BOOST_TEST(s.drain().empty());
+
+        // The final notification went out; check its retransmission.
+        s.timeoutTick();
+        std::vector<SentMessage> sent = s.drain();
+        BOOST_REQUIRE(sent.size() == 1);
+        BOOST_TEST(sent[0].type == NABTO_COAP_TYPE_CON);
+        BOOST_TEST(sent[0].code == NABTO_COAP_CODE_SERVICE_UNAVAILABLE);
+        BOOST_TEST(sent[0].token == "t1");
+        BOOST_TEST(!sent[0].hasObserve);
+        BOOST_TEST(sent[0].payload.empty());
+        s.handlePacket(ackPacket(sent[0].messageId));
+        BOOST_TEST(s.observerCount() == 0u);
+    }
+}
+
 // Audit N2 (sc-4859): observers outlive their request, so they have a
 // limit of their own. At the limit a fresh registration is refused and
 // the request is answered as a plain GET; re-registering a token that
