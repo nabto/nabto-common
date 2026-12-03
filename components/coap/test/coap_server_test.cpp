@@ -1722,6 +1722,28 @@ BOOST_AUTO_TEST_CASE(remove_connection_clears_observer_of_pending_request)
     BOOST_TEST(s.drain().empty());
 }
 
+// A request completed while the Continue for its previous Block1 chunk was
+// still queued reaches the application with that Continue pending. Removing
+// the connection used to leave it queued, so next_event asked for a send
+// which get_connection_send had no connection for, without end.
+BOOST_AUTO_TEST_CASE(remove_connection_drops_queued_block1_continue)
+{
+    TestServer s;
+    const std::string chunk(16, 'a');
+    s.handlePacket(RequestBuilder(NABTO_COAP_TYPE_CON, NABTO_COAP_CODE_POST, 0x2100, "t3").block1(0, true, 0).payload(chunk).build());
+    // The Continue is not sent before the last chunk arrives.
+    s.handlePacket(RequestBuilder(NABTO_COAP_TYPE_CON, NABTO_COAP_CODE_POST, 0x2101, "t3").block1(1, false, 0).payload(chunk).build());
+    BOOST_REQUIRE(s.handlerCalls == 1u);
+
+    nabto_coap_server_remove_connection(&s.requests, s.connection());
+    BOOST_TEST(nabto_coap_server_next_event(&s.requests) != NABTO_COAP_SERVER_NEXT_EVENT_SEND);
+    BOOST_TEST(nabto_coap_server_get_connection_send(&s.requests) == (void*)NULL);
+
+    nabto_coap_server_request_free(s.request);
+    s.request = NULL;
+    BOOST_TEST(s.requests.activeRequests == 0u);
+}
+
 // A notification whose ACK is late enough for the timeout to queue a
 // retransmit is still in flight: the delayed ACK cancels the
 // retransmit and a RST still deregisters. An ACK for a notification
