@@ -87,7 +87,8 @@ until the application sets them.
   the server, with checks of the offset and of the length of each
   block, and of the reserved block size 7, which section 2.2 says must
   not be sent. `nabto_coap_client_limit_response_size` bounds the
-  reassembled body. A request fetching a block other than the first
+  reassembled body; a body over the limit ends the request at once
+  with `NABTO_COAP_CLIENT_STATUS_RESPONSE_TOO_LARGE`. A request fetching a block other than the first
   carries no request body and no Block1 option, as section 3.3
   requires; the body was handed over in the first exchange. A block
   already reassembled is a retransmission of one whose ACK the server

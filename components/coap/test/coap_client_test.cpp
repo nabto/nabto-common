@@ -818,6 +818,11 @@ BOOST_AUTO_TEST_CASE(response_over_the_limit_is_rejected)
         BOOST_TEST(c.request->response == (struct nabto_coap_client_response*)NULL);
         BOOST_TEST(liveAllocations == allocationsWithResponse - 2);
         BOOST_TEST(c.drain().empty());
+        // The request ends at once instead of waiting for its timeout.
+        BOOST_TEST(c.runCallback());
+        BOOST_TEST(c.endHandlerCalls == 1u);
+        BOOST_TEST(c.endStatus == NABTO_COAP_CLIENT_STATUS_RESPONSE_TOO_LARGE);
+        BOOST_TEST(nabto_coap_client_get_next_event(&c.client, c.now) == NABTO_COAP_CLIENT_NEXT_EVENT_NOTHING);
     }
     {
         // A response of exactly the limit is accepted.
@@ -842,6 +847,23 @@ BOOST_AUTO_TEST_CASE(response_over_the_limit_is_rejected)
         SentMessage req = c.sendRequest();
         BOOST_TEST(c.handlePacket(ResponseBuilder(NABTO_COAP_TYPE_ACK, NABTO_COAP_CODE_CONTENT, req.messageId, req.token).payload(chunk).build()) == NABTO_COAP_CLIENT_STATUS_DECODE_ERROR);
         BOOST_TEST(c.request->response == (struct nabto_coap_client_response*)NULL);
+        BOOST_TEST(c.runCallback());
+        BOOST_TEST(c.endStatus == NABTO_COAP_CLIENT_STATUS_RESPONSE_TOO_LARGE);
+    }
+    {
+        // A separate CON response over the limit is acked, so the server
+        // stops retransmitting it.
+        TestClient c;
+        nabto_coap_client_limit_response_size(&c.client, 8);
+        SentMessage req = c.sendRequest();
+        BOOST_TEST(c.handlePacket(emptyPacket(NABTO_COAP_TYPE_ACK, req.messageId)) == NABTO_COAP_CLIENT_STATUS_OK);
+        BOOST_TEST(c.handlePacket(ResponseBuilder(NABTO_COAP_TYPE_CON, NABTO_COAP_CODE_CONTENT, 0x4242, req.token).payload(chunk).build()) == NABTO_COAP_CLIENT_STATUS_DECODE_ERROR);
+        std::vector<SentMessage> sent = c.drain();
+        BOOST_REQUIRE(sent.size() == 1);
+        BOOST_TEST(sent[0].type == NABTO_COAP_TYPE_ACK);
+        BOOST_TEST(sent[0].messageId == 0x4242);
+        BOOST_TEST(c.runCallback());
+        BOOST_TEST(c.endStatus == NABTO_COAP_CLIENT_STATUS_RESPONSE_TOO_LARGE);
     }
 }
 

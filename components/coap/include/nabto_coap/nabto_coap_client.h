@@ -31,7 +31,10 @@ enum nabto_coap_client_status {
     NABTO_COAP_CLIENT_STATUS_STOPPED,
     NABTO_COAP_CLIENT_STATUS_OBSERVE_NOTIFICATION,
     // The peer rejected the request or the response with a RST.
-    NABTO_COAP_CLIENT_STATUS_RESET
+    NABTO_COAP_CLIENT_STATUS_RESET,
+    // The response body is larger than the limit set with
+    // nabto_coap_client_limit_response_size.
+    NABTO_COAP_CLIENT_STATUS_RESPONSE_TOO_LARGE
 };
 
 
@@ -152,6 +155,8 @@ bool nabto_coap_client_response_get_observe(struct nabto_coap_client_response* r
  *   NABTO_COAP_CLIENT_STATUS_TIMEOUT      if request has timedout.
  *   NABTO_COAP_CLIENT_STATUS_IN_PROGRESS  if request is in progress.
  *   NABTO_COAP_CLIENT_STATUS_RESET        if the peer answered with a RST.
+ *   NABTO_COAP_CLIENT_STATUS_RESPONSE_TOO_LARGE if the response body is
+ *                                         larger than the response limit.
  */
 enum nabto_coap_client_status nabto_coap_client_request_get_status(struct nabto_coap_client_request* request);
 
