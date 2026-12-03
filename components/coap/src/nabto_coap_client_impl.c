@@ -309,7 +309,14 @@ enum nabto_coap_client_status nabto_coap_client_parse_and_handle_response(struct
     // Bound the response body, whether it arrives as Block2 blocks or
     // in a single packet.
     if (response->payloadLength + message->payloadLength > client->settings.maxResponsePayload) {
+        // End the request now with its own status. Only dropping the body
+        // would leave the request waiting until it times out.
         nabto_coap_client_request_drop_response(request);
+        if (message->type == NABTO_COAP_TYPE_CON) {
+            nabto_coap_client_send_ack(client, message, connection);
+        }
+        request->status = NABTO_COAP_CLIENT_STATUS_RESPONSE_TOO_LARGE;
+        request->state = NABTO_COAP_CLIENT_REQUEST_STATE_DONE_CALLBACK;
         return NABTO_COAP_CLIENT_STATUS_DECODE_ERROR;
     }
 
