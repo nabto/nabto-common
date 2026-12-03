@@ -1299,6 +1299,10 @@ void nabto_coap_server_remove_connection(struct nabto_coap_server_requests* requ
                 nabto_coap_server_free_request(current);
             } else {
                 current->connection = NULL;
+                // A Continue still queued for the request has nowhere to
+                // go. Left set, next_event keeps asking to send it while
+                // get_connection_send has no connection to send it on.
+                current->hasBlock1Ack = false;
                 // remove the connection when the response is ready.
             }
         }
