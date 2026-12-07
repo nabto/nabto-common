@@ -323,7 +323,6 @@ enum nabto_stream_next_event_type nabto_stream_next_event_to_handle(struct nabto
         stream->state == ST_LAST_ACK)
     {
         if (stream->sendAck ||
-            stream->windowHasOpened ||
             stream->imediateAck)
         {
             return ET_ACK;
