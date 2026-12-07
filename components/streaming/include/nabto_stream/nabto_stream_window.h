@@ -324,8 +324,6 @@ struct nabto_stream {
 
     uint32_t                             timestampToEcho;          /**< The latest seen timestamp from the other end. */
 
-    bool                                 windowHasOpened;     // the window of the receiver has opened up for more data to be sent.
-
     bool                                 sendAck;
     bool                                 imediateAck;
     uint32_t                             logicalTimestamp;
