@@ -637,7 +637,9 @@ static uint8_t* nabto_coap_server_send_observer_notification(struct nabto_coap_s
  * Write the next packet to the buffer. If it does not fit, an ACK, RST,
  * error response or notification header is kept. A Block1 Continue or a
  * response is kept with keepIfTooSmall, else it is taken as sent, which
- * is what nabto_coap_server_handle_send has always done.
+ * is what nabto_coap_server_handle_send has always done. A notification
+ * whose header fits but whose options or payload do not ends the
+ * observation either way, see nabto_coap_server_handle_send2.
  */
 static uint8_t* nabto_coap_server_send_next(struct nabto_coap_server_requests* requests, uint8_t* buffer, uint8_t* end, bool keepIfTooSmall)
 {

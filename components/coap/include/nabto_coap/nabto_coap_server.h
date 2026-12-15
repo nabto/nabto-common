@@ -255,6 +255,14 @@ enum nabto_coap_server_next_event nabto_coap_server_next_event(struct nabto_coap
  *     nabto_coap_server_discard_send. Until one of the two is done,
  *     nabto_coap_server_next_event returns
  *     NABTO_COAP_SERVER_NEXT_EVENT_SEND for it.
+ *
+ * A notification whose header fits but whose options or payload do not
+ * is the exception. Notifications are not sent block-wise, so it would
+ * not fit on a retry either: the observation is ended as by
+ * nabto_coap_server_remove_observer, and its final notification, which
+ * is only the header, is written and NABTO_COAP_ERROR_OK returned. The
+ * client can register again and get the representation block-wise in
+ * the response.
  */
 nabto_coap_error nabto_coap_server_handle_send2(struct nabto_coap_server_requests* requests, uint8_t* buffer, uint8_t* end, uint8_t** packetEnd);
 

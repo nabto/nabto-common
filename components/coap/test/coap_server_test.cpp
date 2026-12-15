@@ -2189,6 +2189,36 @@ BOOST_AUTO_TEST_CASE(notification_whose_options_do_not_fit_ends_the_observation)
     }
 }
 
+// handle_send2 ends an observation whose notification does not fit
+// like handle_send does, and does not keep the notification: it is not
+// sent block-wise, so it would not fit on a retry either, and keeping it
+// would let the observation die unnoticed when its retransmissions run
+// out. The final notification is only the header and fits.
+BOOST_AUTO_TEST_CASE(handle_send2_ends_an_observation_whose_notification_does_not_fit)
+{
+    TestServer s;
+    s.registerObserver("t1", 0x1c01);
+    s.respond(s.request, NABTO_COAP_CODE_CONTENT);
+    s.request = NULL;
+
+    const std::string notification(100, 'n');
+    BOOST_REQUIRE(nabto_coap_server_resource_notify(&s.requests, s.getResource, NABTO_COAP_CODE_CONTENT, 0, notification.data(), notification.size()) == NABTO_COAP_ERROR_OK);
+    // The header with the token "t1" is 6 bytes.
+    uint8_t buffer[8];
+    uint8_t* packetEnd = NULL;
+    BOOST_TEST(nabto_coap_server_handle_send2(&s.requests, buffer, buffer + sizeof(buffer), &packetEnd) == NABTO_COAP_ERROR_OK);
+    BOOST_REQUIRE(packetEnd != (uint8_t*)NULL);
+    struct nabto_coap_incoming_message msg;
+    BOOST_REQUIRE(nabto_coap_parse_message(buffer, packetEnd - buffer, &msg));
+    BOOST_TEST(msg.code == NABTO_COAP_CODE_SERVICE_UNAVAILABLE);
+    BOOST_TEST(!msg.hasObserve);
+    BOOST_TEST(msg.payload == (const uint8_t*)NULL);
+    BOOST_TEST(s.drain().empty());
+
+    s.handlePacket(ackPacket(msg.messageId));
+    BOOST_TEST(s.observerCount() == 0u);
+}
+
 // Audit N2 (sc-4859): observers outlive their request, so they have a
 // limit of their own. At the limit a fresh registration is refused and
 // the request is answered as a plain GET; re-registering a token that
