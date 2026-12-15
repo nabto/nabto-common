@@ -13,7 +13,8 @@ static bool nabto_coap_client_request_need_wait(struct nabto_coap_client_request
 static void nabto_coap_client_response_free(struct nabto_coap_client_response* response);
 static void nabto_coap_client_request_drop_response(struct nabto_coap_client_request* request);
 
-static uint8_t* nabto_coap_client_request_create_packet(struct nabto_coap_client_request* request, uint32_t now, uint8_t* buffer, uint8_t* end, void** connection);
+static uint8_t* nabto_coap_client_request_create_packet(struct nabto_coap_client_request* request, uint32_t now, uint8_t* buffer, uint8_t* end, void** connection, bool keepIfTooSmall);
+static void nabto_coap_client_request_sent(struct nabto_coap_client_request* request, uint32_t now);
 static uint32_t nabto_coap_client_ack_timeout(struct nabto_coap_client* client, uint8_t retransmissions);
 
 static uint16_t nabto_coap_client_next_message_id(struct nabto_coap_client* client);
@@ -578,7 +579,27 @@ bool nabto_coap_client_request_need_send(struct nabto_coap_client_request* reque
     return false;
 }
 
-uint8_t* nabto_coap_client_create_packet(struct nabto_coap_client* client, uint32_t stamp, uint8_t* buffer, uint8_t* end, void** connection)
+/**
+ * The request create_next_packet picks after an RST and an ACK, or NULL.
+ */
+static struct nabto_coap_client_request* nabto_coap_client_request_to_send(struct nabto_coap_client* client, uint32_t stamp)
+{
+    struct nabto_coap_client_request* iterator = client->requestsSentinel->next;
+    while(iterator != client->requestsSentinel) {
+        if (nabto_coap_client_request_need_send(iterator, stamp)) {
+            return iterator;
+        }
+        iterator = iterator->next;
+    }
+    return NULL;
+}
+
+/**
+ * Write the next packet to the buffer. A packet which does not fit is
+ * kept with keepIfTooSmall. Without, an RST or ACK is lost and a request
+ * fails, which is what nabto_coap_client_create_packet has always done.
+ */
+static uint8_t* nabto_coap_client_create_next_packet(struct nabto_coap_client* client, uint32_t stamp, uint8_t* buffer, uint8_t* end, void** connection, bool keepIfTooSmall)
 {
     uint8_t* ptr = (uint8_t*)buffer;
 
@@ -589,6 +610,9 @@ uint8_t* nabto_coap_client_create_packet(struct nabto_coap_client* client, uint3
         header.code = NABTO_COAP_CODE_EMPTY;
         header.messageId = client->messageIdRst;
         ptr = nabto_coap_encode_header(&header, ptr, end);
+        if (ptr == NULL && keepIfTooSmall) {
+            return NULL;
+        }
 
         client->needSendRst = false;
         *connection = client->connectionRst;
@@ -600,23 +624,63 @@ uint8_t* nabto_coap_client_create_packet(struct nabto_coap_client* client, uint3
         header.code = NABTO_COAP_CODE_EMPTY;
         header.messageId = client->messageIdAck;
         ptr = nabto_coap_encode_header(&header, ptr, end);
+        if (ptr == NULL && keepIfTooSmall) {
+            return NULL;
+        }
 
         client->needSendAck = false;
         *connection = client->connectionAck;
         return ptr;
     }
 
-    struct nabto_coap_client_request* iterator = client->requestsSentinel->next;
-    while(iterator != client->requestsSentinel) {
-        if (nabto_coap_client_request_need_send(iterator, stamp)) {
-            return nabto_coap_client_request_create_packet(iterator, stamp, buffer, end, connection);
-        }
-        iterator = iterator->next;
+    struct nabto_coap_client_request* request = nabto_coap_client_request_to_send(client, stamp);
+    if (request != NULL) {
+        return nabto_coap_client_request_create_packet(request, stamp, buffer, end, connection, keepIfTooSmall);
     }
     return NULL;
 }
 
-uint8_t* nabto_coap_client_request_create_packet(struct nabto_coap_client_request* request, uint32_t now, uint8_t* buffer, uint8_t* end, void** connection)
+uint8_t* nabto_coap_client_create_packet(struct nabto_coap_client* client, uint32_t stamp, uint8_t* buffer, uint8_t* end, void** connection)
+{
+    return nabto_coap_client_create_next_packet(client, stamp, buffer, end, connection, false);
+}
+
+nabto_coap_error nabto_coap_client_create_packet2(struct nabto_coap_client* client, uint32_t stamp, uint8_t* buffer, uint8_t* end, void** connection, uint8_t** packetEnd)
+{
+    *packetEnd = NULL;
+    if (!client->needSendRst && !client->needSendAck &&
+        nabto_coap_client_request_to_send(client, stamp) == NULL)
+    {
+        return NABTO_COAP_ERROR_NO_PACKET;
+    }
+    void* conn = NULL;
+    uint8_t* ptr = nabto_coap_client_create_next_packet(client, stamp, buffer, end, &conn, true);
+    if (ptr == NULL) {
+        return NABTO_COAP_ERROR_BUFFER_TOO_SMALL;
+    }
+    *connection = conn;
+    *packetEnd = ptr;
+    return NABTO_COAP_ERROR_OK;
+}
+
+void nabto_coap_client_discard_packet(struct nabto_coap_client* client, uint32_t stamp)
+{
+    // The same packet as nabto_coap_client_create_packet2 picks.
+    if (client->needSendRst) {
+        client->needSendRst = false;
+        return;
+    }
+    if (client->needSendAck) {
+        client->needSendAck = false;
+        return;
+    }
+    struct nabto_coap_client_request* request = nabto_coap_client_request_to_send(client, stamp);
+    if (request != NULL) {
+        nabto_coap_client_request_sent(request, stamp);
+    }
+}
+
+uint8_t* nabto_coap_client_request_create_packet(struct nabto_coap_client_request* request, uint32_t now, uint8_t* buffer, uint8_t* end, void** connection, bool keepIfTooSmall)
 {
     struct nabto_coap_message_header header;
     memset(&header, 0, sizeof(struct nabto_coap_message_header));
@@ -697,13 +761,28 @@ uint8_t* nabto_coap_client_request_create_packet(struct nabto_coap_client_reques
         // The integrator's buffer could not hold the packet, so nothing
         // went out. Advancing the state here would lose the block
         // silently and, for a NON, the whole request: there is no
-        // retransmission to recover it. Fail it instead, so the caller
-        // hears about a buffer too small for its own requests.
-        request->status = NABTO_COAP_CLIENT_STATUS_DECODE_ERROR;
-        request->state = NABTO_COAP_CLIENT_REQUEST_STATE_DONE_CALLBACK;
+        // retransmission to recover it. Keep it for create_packet2,
+        // whose caller is told the buffer is too small. Fail it for
+        // create_packet, so the caller hears about a buffer too small
+        // for its own requests.
+        if (!keepIfTooSmall) {
+            request->status = NABTO_COAP_CLIENT_STATUS_DECODE_ERROR;
+            request->state = NABTO_COAP_CLIENT_REQUEST_STATE_DONE_CALLBACK;
+        }
         return NULL;
     }
 
+    nabto_coap_client_request_sent(request, now);
+
+    return ptr;
+}
+
+/**
+ * The current packet of the request has been sent, or dropped as if it
+ * was lost on the way.
+ */
+void nabto_coap_client_request_sent(struct nabto_coap_client_request* request, uint32_t now)
+{
     struct nabto_coap_client* client = request->client;
 
     if (request->type == NABTO_COAP_TYPE_NON) {
@@ -716,8 +795,6 @@ uint8_t* nabto_coap_client_request_create_packet(struct nabto_coap_client_reques
         request->state = NABTO_COAP_CLIENT_REQUEST_STATE_WAIT_ACK;
         request->timeoutStamp = now + nabto_coap_client_ack_timeout(client, request->retransmissions);
     }
-
-    return ptr;
 }
 
 // RFC 7252 section 4.2: the ack timeout doubles for each

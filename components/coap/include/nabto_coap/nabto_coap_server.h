@@ -242,6 +242,26 @@ void nabto_coap_server_remove_connection(struct nabto_coap_server_requests* requ
 enum nabto_coap_server_next_event nabto_coap_server_next_event(struct nabto_coap_server_requests* requests);
 
 /**
+ * Write the next packet to send into [buffer, end).
+ *
+ * @param packetEnd  Set to the end of the packet on NABTO_COAP_ERROR_OK,
+ *   the packet is (*packetEnd - buffer) bytes long. NULL otherwise.
+ * @return NABTO_COAP_ERROR_OK  The packet is written, send it to the
+ *     connection nabto_coap_server_get_connection_send returned before
+ *     this call.
+ *   NABTO_COAP_ERROR_NO_PACKET  There is nothing to send.
+ *   NABTO_COAP_ERROR_BUFFER_TOO_SMALL  The packet does not fit. It is
+ *     kept: call again with a larger buffer, or drop it with
+ *     nabto_coap_server_discard_send. Until one of the two is done,
+ *     nabto_coap_server_next_event returns
+ *     NABTO_COAP_SERVER_NEXT_EVENT_SEND for it.
+ */
+nabto_coap_error nabto_coap_server_handle_send2(struct nabto_coap_server_requests* requests, uint8_t* buffer, uint8_t* end, uint8_t** packetEnd);
+
+/**
+ * @deprecated Use nabto_coap_server_handle_send2, which tells a packet
+ * which does not fit from no packet.
+ *
  * @return The ptr where bytes have been written till in the buffer.
  *   The number of bytes written is calculated as (ptr - buffer). If
  *   the function returns NULL there is not a valid packet in the
@@ -253,12 +273,13 @@ enum nabto_coap_server_next_event nabto_coap_server_next_event(struct nabto_coap
  * header of a notification did not fit the buffer. The packet is kept,
  * so retry with a larger buffer, or call
  * nabto_coap_server_discard_send if the buffer cannot grow: the next
- * event stays SEND until one of the two is done.
+ * event stays SEND until one of the two is done. A response or a Block1
+ * Continue which does not fit is taken as sent and lost.
  */
 uint8_t* nabto_coap_server_handle_send(struct nabto_coap_server_requests* requests, uint8_t* buffer, uint8_t* end);
 
 /**
- * Drop the packet nabto_coap_server_handle_send would send next, as if
+ * Drop the packet nabto_coap_server_handle_send2 would send next, as if
  * it had been sent and lost on the way. Use it when the packet cannot
  * be sent, e.g. no buffer could be allocated for it or it does not fit
  * the largest buffer there is. A response or notification which is a

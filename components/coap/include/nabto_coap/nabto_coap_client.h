@@ -194,6 +194,44 @@ enum nabto_coap_client_next_event nabto_coap_client_get_next_event(struct nabto_
 
 void nabto_coap_client_handle_timeout(struct nabto_coap_client* client, uint32_t now);
 void nabto_coap_client_handle_callback(struct nabto_coap_client* client);
+/**
+ * Write the next packet to send into [buffer, end).
+ *
+ * @param connection  Set to the connection to send the packet to on
+ *   NABTO_COAP_ERROR_OK.
+ * @param packetEnd  Set to the end of the packet on NABTO_COAP_ERROR_OK,
+ *   the packet is (*packetEnd - buffer) bytes long. NULL otherwise.
+ * @return NABTO_COAP_ERROR_OK  The packet is written.
+ *   NABTO_COAP_ERROR_NO_PACKET  There is nothing to send.
+ *   NABTO_COAP_ERROR_BUFFER_TOO_SMALL  The packet does not fit. It is
+ *     kept: call again with a larger buffer, or drop it with
+ *     nabto_coap_client_discard_packet. Until one of the two is done,
+ *     nabto_coap_client_get_next_event returns
+ *     NABTO_COAP_CLIENT_NEXT_EVENT_SEND for it.
+ */
+nabto_coap_error nabto_coap_client_create_packet2(struct nabto_coap_client* client, uint32_t stamp, uint8_t* buffer, uint8_t* end, void** connection, uint8_t** packetEnd);
+
+/**
+ * Drop the packet nabto_coap_client_create_packet2 would write next, as
+ * if it had been sent and lost on the way. Use it when the packet cannot
+ * be sent, e.g. no buffer could be allocated for it or it does not fit
+ * the largest buffer there is. A request is retransmitted when its ACK
+ * timeout expires if it is a CON, and ends with a timeout if no response
+ * comes. An ACK or RST is not retransmitted; a server which
+ * retransmits its CON is answered again, with an RST if the request has
+ * ended meanwhile.
+ */
+void nabto_coap_client_discard_packet(struct nabto_coap_client* client, uint32_t stamp);
+
+/**
+ * @deprecated Use nabto_coap_client_create_packet2, which tells a packet
+ * which does not fit from no packet and keeps it.
+ *
+ * @return The end of the packet written to the buffer, or NULL if there
+ *   is no packet or it does not fit. A packet which does not fit is
+ *   dropped: an ACK or RST is lost and a request ends with
+ *   NABTO_COAP_CLIENT_STATUS_DECODE_ERROR.
+ */
 uint8_t* nabto_coap_client_create_packet(struct nabto_coap_client* client, uint32_t stamp, uint8_t* packet, uint8_t* end, void** connection);
 void nabto_coap_client_packet_sent(struct nabto_coap_client* client);
 

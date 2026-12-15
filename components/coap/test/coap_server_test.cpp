@@ -757,6 +757,109 @@ BOOST_AUTO_TEST_CASE(discard_send_without_a_packet_does_nothing)
     BOOST_TEST(s.drain().empty());
 }
 
+BOOST_AUTO_TEST_CASE(handle_send2_without_a_packet)
+{
+    TestServer s;
+    uint8_t buffer[64];
+    uint8_t* packetEnd = buffer;
+    BOOST_TEST(nabto_coap_server_handle_send2(&s.requests, buffer, buffer + sizeof(buffer), &packetEnd) == NABTO_COAP_ERROR_NO_PACKET);
+    BOOST_TEST(packetEnd == (uint8_t*)NULL);
+}
+
+BOOST_AUTO_TEST_CASE(handle_send2_writes_the_packet)
+{
+    TestServer s;
+    s.handlePacket(RequestBuilder(NABTO_COAP_TYPE_CON, NABTO_COAP_CODE_GET, 0xb301, "t1", "nope").build());
+    uint8_t buffer[64];
+    uint8_t* packetEnd = NULL;
+    BOOST_TEST(nabto_coap_server_handle_send2(&s.requests, buffer, buffer + sizeof(buffer), &packetEnd) == NABTO_COAP_ERROR_OK);
+    BOOST_REQUIRE(packetEnd != (uint8_t*)NULL);
+    BOOST_TEST((packetEnd > buffer && packetEnd <= buffer + sizeof(buffer)));
+    struct nabto_coap_incoming_message msg;
+    BOOST_REQUIRE(nabto_coap_parse_message(buffer, packetEnd - buffer, &msg));
+    BOOST_TEST(msg.code == NABTO_COAP_CODE_NOT_FOUND);
+    BOOST_TEST(msg.messageId == 0xb301);
+    BOOST_TEST(nabto_coap_server_next_event(&s.requests) != NABTO_COAP_SERVER_NEXT_EVENT_SEND);
+}
+
+namespace {
+// handle_send2 into a buffer too small for any packet; the packet is
+// kept, so it is the one drain() sends afterwards.
+void requireKeptByHandleSend2(TestServer& s)
+{
+    BOOST_REQUIRE(nabto_coap_server_next_event(&s.requests) == NABTO_COAP_SERVER_NEXT_EVENT_SEND);
+    uint8_t buffer[2];
+    uint8_t* packetEnd = buffer;
+    BOOST_TEST(nabto_coap_server_handle_send2(&s.requests, buffer, buffer + sizeof(buffer), &packetEnd) == NABTO_COAP_ERROR_BUFFER_TOO_SMALL);
+    BOOST_TEST(packetEnd == (uint8_t*)NULL);
+    BOOST_TEST(nabto_coap_server_next_event(&s.requests) == NABTO_COAP_SERVER_NEXT_EVENT_SEND);
+}
+} // namespace
+
+// handle_send2 keeps every kind of packet which does not fit, also the
+// response and Block1 Continue which handle_send takes as sent.
+BOOST_AUTO_TEST_CASE(handle_send2_keeps_a_packet_which_does_not_fit)
+{
+    {
+        TestServer s;
+        s.handlePacket(RequestBuilder(NABTO_COAP_TYPE_CON, NABTO_COAP_CODE_GET, 0xb401, "t1", "nope").build());
+        requireKeptByHandleSend2(s);
+        std::vector<SentMessage> sent = s.drain();
+        BOOST_REQUIRE(sent.size() == 1);
+        BOOST_TEST(sent[0].code == NABTO_COAP_CODE_NOT_FOUND);
+    }
+    {
+        TestServer s;
+        s.handlePacket(RequestBuilder(NABTO_COAP_TYPE_CON, NABTO_COAP_CODE_GET, 0xb402, "t1").build());
+        requireKeptByHandleSend2(s);
+        std::vector<SentMessage> sent = s.drain();
+        BOOST_REQUIRE(sent.size() == 1);
+        BOOST_TEST(sent[0].type == NABTO_COAP_TYPE_ACK);
+        BOOST_TEST(sent[0].messageId == 0xb402);
+
+        s.respondNoAck(s.request, NABTO_COAP_CODE_CONTENT);
+        s.request = NULL;
+        requireKeptByHandleSend2(s);
+        sent = s.drain();
+        BOOST_REQUIRE(sent.size() == 1);
+        BOOST_TEST(sent[0].type == NABTO_COAP_TYPE_CON);
+        BOOST_TEST(sent[0].code == NABTO_COAP_CODE_CONTENT);
+        s.handlePacket(ackPacket(sent[0].messageId));
+        BOOST_TEST(s.requests.activeRequests == 0u);
+    }
+    {
+        TestServer s;
+        s.handlePacket(RequestBuilder(NABTO_COAP_TYPE_NON, NABTO_COAP_CODE_GET, 0xb403, "t1").uriQuery("a=b").build());
+        requireKeptByHandleSend2(s);
+        std::vector<SentMessage> sent = s.drain();
+        BOOST_REQUIRE(sent.size() == 1);
+        BOOST_TEST(sent[0].type == NABTO_COAP_TYPE_RST);
+    }
+    {
+        TestServer s;
+        s.handlePacket(RequestBuilder(NABTO_COAP_TYPE_CON, NABTO_COAP_CODE_POST, 0xb404, "t2").block1(0, true, 0).payload(std::string(16, 'a')).build());
+        requireKeptByHandleSend2(s);
+        std::vector<SentMessage> sent = s.drain();
+        BOOST_REQUIRE(sent.size() == 1);
+        BOOST_TEST(sent[0].code == NABTO_COAP_CODE_CONTINUE);
+        BOOST_TEST(sent[0].messageId == 0xb404);
+    }
+    {
+        TestServer s;
+        s.registerObserver("t1", 0xb405);
+        s.respond(s.request, NABTO_COAP_CODE_CONTENT);
+        s.request = NULL;
+        const std::string notification = "hello";
+        BOOST_REQUIRE(nabto_coap_server_resource_notify(&s.requests, s.getResource, NABTO_COAP_CODE_CONTENT, 0, notification.data(), notification.size()) == NABTO_COAP_ERROR_OK);
+        requireKeptByHandleSend2(s);
+        std::vector<SentMessage> sent = s.drain();
+        BOOST_REQUIRE(sent.size() == 1);
+        BOOST_TEST(sent[0].payload == notification);
+        s.handlePacket(ackPacket(sent[0].messageId));
+        BOOST_TEST(s.observerCount() == 1u);
+    }
+}
+
 // An error without a description must not carry the payload of an
 // earlier error.
 BOOST_AUTO_TEST_CASE(error_without_description_has_no_stale_payload)

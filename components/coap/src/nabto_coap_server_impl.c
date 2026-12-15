@@ -440,7 +440,7 @@ uint8_t* nabto_coap_server_send_error(struct nabto_coap_server_requests* request
 }
 
 
-static uint8_t* nabto_coap_server_send_in_request_state(struct nabto_coap_server_requests* requests, struct nabto_coap_server_request* request, uint8_t* buffer, uint8_t* end)
+static uint8_t* nabto_coap_server_send_in_request_state(struct nabto_coap_server_requests* requests, struct nabto_coap_server_request* request, uint8_t* buffer, uint8_t* end, bool keepIfTooSmall)
 {
     (void)requests;
     uint8_t* ptr = buffer;
@@ -456,6 +456,9 @@ static uint8_t* nabto_coap_server_send_in_request_state(struct nabto_coap_server
 
         ptr = nabto_coap_encode_header(&header, ptr, end);
         ptr = nabto_coap_encode_varint_option(NABTO_COAP_OPTION_BLOCK1, request->block1Ack, ptr, end);
+        if (ptr == NULL && keepIfTooSmall) {
+            return NULL;
+        }
 
         request->hasBlock1Ack = false;
 
@@ -464,7 +467,7 @@ static uint8_t* nabto_coap_server_send_in_request_state(struct nabto_coap_server
     return NULL;
 }
 
-static uint8_t* nabto_coap_server_send_in_response_state(struct nabto_coap_server_requests* requests, struct nabto_coap_server_request* request, uint8_t* buffer, uint8_t* end)
+static uint8_t* nabto_coap_server_send_in_response_state(struct nabto_coap_server_requests* requests, struct nabto_coap_server_request* request, uint8_t* buffer, uint8_t* end, bool keepIfTooSmall)
 {
     uint8_t* ptr = buffer;
     struct nabto_coap_server_response* response = &request->response;
@@ -528,6 +531,9 @@ static uint8_t* nabto_coap_server_send_in_response_state(struct nabto_coap_serve
         payloadRestLength = blockSize;
     }
     ptr = nabto_coap_encode_payload(payloadRestStart, payloadRestLength, ptr, end);
+    if (ptr == NULL && keepIfTooSmall) {
+        return NULL;
+    }
 
     // The block is on the wire. A NON is never retransmitted, but it has
     // been sent, so RFC 7252 section 4.3 still lets the peer reject it
@@ -627,7 +633,13 @@ static uint8_t* nabto_coap_server_send_observer_notification(struct nabto_coap_s
     return ptr;
 }
 
-uint8_t* nabto_coap_server_handle_send(struct nabto_coap_server_requests* requests, uint8_t* buffer, uint8_t* end)
+/**
+ * Write the next packet to the buffer. If it does not fit, an ACK, RST,
+ * error response or notification header is kept. A Block1 Continue or a
+ * response is kept with keepIfTooSmall, else it is taken as sent, which
+ * is what nabto_coap_server_handle_send has always done.
+ */
+static uint8_t* nabto_coap_server_send_next(struct nabto_coap_server_requests* requests, uint8_t* buffer, uint8_t* end, bool keepIfTooSmall)
 {
     if (requests->errorConnection) {
         return nabto_coap_server_send_error(requests, buffer, end);
@@ -647,11 +659,11 @@ uint8_t* nabto_coap_server_handle_send(struct nabto_coap_server_requests* reques
              request->state == NABTO_COAP_SERVER_REQUEST_STATE_USER) &&
             request->hasBlock1Ack)
         {
-            return nabto_coap_server_send_in_request_state(requests, request, buffer, end);
+            return nabto_coap_server_send_in_request_state(requests, request, buffer, end, keepIfTooSmall);
         } else if (request->state == NABTO_COAP_SERVER_REQUEST_STATE_RESPONSE &&
                    request->response.sendNow)
         {
-            return nabto_coap_server_send_in_response_state(requests, request, buffer, end);
+            return nabto_coap_server_send_in_response_state(requests, request, buffer, end, keepIfTooSmall);
         }
         request = request->next;
     }
@@ -666,6 +678,25 @@ uint8_t* nabto_coap_server_handle_send(struct nabto_coap_server_requests* reques
     }
 
     return NULL;
+}
+
+uint8_t* nabto_coap_server_handle_send(struct nabto_coap_server_requests* requests, uint8_t* buffer, uint8_t* end)
+{
+    return nabto_coap_server_send_next(requests, buffer, end, false);
+}
+
+nabto_coap_error nabto_coap_server_handle_send2(struct nabto_coap_server_requests* requests, uint8_t* buffer, uint8_t* end, uint8_t** packetEnd)
+{
+    *packetEnd = NULL;
+    if (nabto_coap_server_next_event(requests) != NABTO_COAP_SERVER_NEXT_EVENT_SEND) {
+        return NABTO_COAP_ERROR_NO_PACKET;
+    }
+    uint8_t* ptr = nabto_coap_server_send_next(requests, buffer, end, true);
+    if (ptr == NULL) {
+        return NABTO_COAP_ERROR_BUFFER_TOO_SMALL;
+    }
+    *packetEnd = ptr;
+    return NABTO_COAP_ERROR_OK;
 }
 
 void nabto_coap_server_discard_send(struct nabto_coap_server_requests* requests)
@@ -703,7 +734,7 @@ void nabto_coap_server_discard_send(struct nabto_coap_server_requests* requests)
         {
             // Without a buffer the response is marked as sent, so it is
             // retransmitted, or expires if it is a NON, as if lost.
-            nabto_coap_server_send_in_response_state(requests, request, NULL, NULL);
+            nabto_coap_server_send_in_response_state(requests, request, NULL, NULL, false);
             return;
         }
         request = request->next;
