@@ -20,7 +20,11 @@ typedef enum {
     NABTO_COAP_ERROR_OK,
     NABTO_COAP_ERROR_OUT_OF_MEMORY,
     NABTO_COAP_ERROR_NO_CONNECTION,
-    NABTO_COAP_ERROR_INVALID_PARAMETER
+    NABTO_COAP_ERROR_INVALID_PARAMETER,
+    // There is no packet to send.
+    NABTO_COAP_ERROR_NO_PACKET,
+    // The packet to send does not fit the buffer, it is kept.
+    NABTO_COAP_ERROR_BUFFER_TOO_SMALL
 } nabto_coap_error;
 
 // read the error codes as NABTO_COAP_CODE(4,4) => 4.04, if we add a 0

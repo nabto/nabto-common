@@ -474,6 +474,101 @@ BOOST_AUTO_TEST_CASE(request_too_large_for_the_send_buffer_fails)
     BOOST_TEST(c.endStatus == NABTO_COAP_CLIENT_STATUS_DECODE_ERROR);
 }
 
+BOOST_AUTO_TEST_CASE(create_packet2_without_a_packet)
+{
+    TestClient c;
+    uint8_t buffer[64];
+    void* conn = NULL;
+    uint8_t* packetEnd = buffer;
+    BOOST_TEST(nabto_coap_client_create_packet2(&c.client, c.now, buffer, buffer + sizeof(buffer), &conn, &packetEnd) == NABTO_COAP_ERROR_NO_PACKET);
+    BOOST_TEST(packetEnd == (uint8_t*)NULL);
+    BOOST_TEST(conn == (void*)NULL);
+}
+
+// create_packet fails a request which does not fit, create_packet2 keeps
+// it and says so.
+BOOST_AUTO_TEST_CASE(create_packet2_keeps_a_request_which_does_not_fit)
+{
+    TestClient c;
+    nabto_coap_client_request_set_nonconfirmable(c.request);
+    nabto_coap_client_request_send(c.request);
+
+    uint8_t small[8]; // smaller than the 4 byte header plus an 8 byte token
+    void* conn = NULL;
+    uint8_t* packetEnd = small;
+    BOOST_TEST(nabto_coap_client_create_packet2(&c.client, c.now, small, small + sizeof(small), &conn, &packetEnd) == NABTO_COAP_ERROR_BUFFER_TOO_SMALL);
+    BOOST_TEST(packetEnd == (uint8_t*)NULL);
+    BOOST_TEST(conn == (void*)NULL);
+    BOOST_TEST(nabto_coap_client_get_next_event(&c.client, c.now) == NABTO_COAP_CLIENT_NEXT_EVENT_SEND);
+    BOOST_TEST(c.endHandlerCalls == 0u);
+
+    uint8_t buffer[1500];
+    BOOST_TEST(nabto_coap_client_create_packet2(&c.client, c.now, buffer, buffer + sizeof(buffer), &conn, &packetEnd) == NABTO_COAP_ERROR_OK);
+    BOOST_REQUIRE(packetEnd != (uint8_t*)NULL);
+    BOOST_TEST(conn == c.connection());
+    struct nabto_coap_incoming_message msg;
+    BOOST_REQUIRE(nabto_coap_parse_message(buffer, packetEnd - buffer, &msg));
+    BOOST_TEST(msg.type == NABTO_COAP_TYPE_NON);
+    BOOST_TEST(nabto_coap_client_get_next_event(&c.client, c.now) == NABTO_COAP_CLIENT_NEXT_EVENT_WAIT);
+}
+
+BOOST_AUTO_TEST_CASE(create_packet2_keeps_an_rst_which_does_not_fit)
+{
+    TestClient c;
+    SentMessage req = c.sendRequest();
+    c.handlePacket(ResponseBuilder(NABTO_COAP_TYPE_CON, NABTO_COAP_CODE_CONTENT, req.messageId, req.token).block2(0, true, 7).payload(std::string(16, 'a')).build());
+
+    uint8_t small[2];
+    void* conn = NULL;
+    uint8_t* packetEnd = small;
+    BOOST_TEST(nabto_coap_client_create_packet2(&c.client, c.now, small, small + sizeof(small), &conn, &packetEnd) == NABTO_COAP_ERROR_BUFFER_TOO_SMALL);
+    BOOST_TEST(packetEnd == (uint8_t*)NULL);
+
+    std::vector<SentMessage> sent = c.drain();
+    BOOST_REQUIRE(sent.size() == 1);
+    BOOST_TEST(sent[0].type == NABTO_COAP_TYPE_RST);
+}
+
+// A request which could not be sent is dropped as if lost on the way: a
+// CON is retransmitted when its ACK timeout expires.
+BOOST_AUTO_TEST_CASE(discard_packet_retransmits_a_dropped_request)
+{
+    TestClient c;
+    nabto_coap_client_request_send(c.request);
+    BOOST_REQUIRE(nabto_coap_client_get_next_event(&c.client, c.now) == NABTO_COAP_CLIENT_NEXT_EVENT_SEND);
+
+    nabto_coap_client_discard_packet(&c.client, c.now);
+    BOOST_TEST(nabto_coap_client_get_next_event(&c.client, c.now) == NABTO_COAP_CLIENT_NEXT_EVENT_WAIT);
+    BOOST_TEST(c.drain().empty());
+    BOOST_TEST(c.endHandlerCalls == 0u);
+
+    c.now = nabto_coap_client_get_next_timeout(&c.client, c.now);
+    nabto_coap_client_handle_timeout(&c.client, c.now);
+    std::vector<SentMessage> sent = c.drain();
+    BOOST_REQUIRE(sent.size() == 1);
+    BOOST_TEST(sent[0].type == NABTO_COAP_TYPE_CON);
+    BOOST_TEST(c.request->retransmissions == 1u);
+}
+
+BOOST_AUTO_TEST_CASE(discard_packet_drops_an_rst)
+{
+    TestClient c;
+    SentMessage req = c.sendRequest();
+    c.handlePacket(ResponseBuilder(NABTO_COAP_TYPE_CON, NABTO_COAP_CODE_CONTENT, req.messageId, req.token).block2(0, true, 7).payload(std::string(16, 'a')).build());
+    BOOST_REQUIRE(nabto_coap_client_get_next_event(&c.client, c.now) == NABTO_COAP_CLIENT_NEXT_EVENT_SEND);
+
+    nabto_coap_client_discard_packet(&c.client, c.now);
+    BOOST_TEST(nabto_coap_client_get_next_event(&c.client, c.now) != NABTO_COAP_CLIENT_NEXT_EVENT_SEND);
+    BOOST_TEST(c.drain().empty());
+}
+
+BOOST_AUTO_TEST_CASE(discard_packet_without_a_packet_does_nothing)
+{
+    TestClient c;
+    nabto_coap_client_discard_packet(&c.client, c.now);
+    BOOST_TEST(nabto_coap_client_get_next_event(&c.client, c.now) == NABTO_COAP_CLIENT_NEXT_EVENT_NOTHING);
+}
+
 // Audit N13: RFC 7959 section 2.1, a Block option must not occur twice.
 // The client cannot tell which occurrence the server meant, so the
 // response is rejected and reset rather than reassembled from one of them.

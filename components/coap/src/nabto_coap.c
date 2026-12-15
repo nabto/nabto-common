@@ -450,6 +450,10 @@ const char* nabto_coap_error_to_string(nabto_coap_error err)
             return "NABTO_COAP_ERROR_NO_CONNECTION";
         case NABTO_COAP_ERROR_INVALID_PARAMETER:
             return "NABTO_COAP_ERROR_INVALID_PARAMETER";
+        case NABTO_COAP_ERROR_NO_PACKET:
+            return "NABTO_COAP_ERROR_NO_PACKET";
+        case NABTO_COAP_ERROR_BUFFER_TOO_SMALL:
+            return "NABTO_COAP_ERROR_BUFFER_TOO_SMALL";
         default:
             return "Unknown nabto_coap_error error code";
     }

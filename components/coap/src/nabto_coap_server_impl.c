@@ -379,7 +379,8 @@ uint8_t* nabto_coap_server_send_ack(struct nabto_coap_server_requests* requests,
 
     ptr = nabto_coap_encode_header(&header, ptr, end);
     if (ptr == NULL) {
-        // Buffer too small, keep the slot so the caller can retry on a larger buffer.
+        // Buffer too small. Keep the slot, the caller can retry on a
+        // larger buffer or drop it with nabto_coap_server_discard_send.
         return NULL;
     }
 
@@ -400,7 +401,8 @@ uint8_t* nabto_coap_server_send_rst(struct nabto_coap_server_requests* requests,
 
     ptr = nabto_coap_encode_header(&header, ptr, end);
     if (ptr == NULL) {
-        // Buffer too small, keep the slot so the caller can retry on a larger buffer.
+        // Buffer too small. Keep the slot, the caller can retry on a
+        // larger buffer or drop it with nabto_coap_server_discard_send.
         return NULL;
     }
 
@@ -424,7 +426,8 @@ uint8_t* nabto_coap_server_send_error(struct nabto_coap_server_requests* request
 
     ptr = nabto_coap_encode_payload(requests->errorPayload, requests->errorPayloadLength, ptr, end);
     if (ptr == NULL) {
-        // Buffer too small, keep the slot so the caller can retry on a larger buffer.
+        // Buffer too small. Keep the slot, the caller can retry on a
+        // larger buffer or drop it with nabto_coap_server_discard_send.
         return NULL;
     }
 
@@ -437,7 +440,7 @@ uint8_t* nabto_coap_server_send_error(struct nabto_coap_server_requests* request
 }
 
 
-static uint8_t* nabto_coap_server_send_in_request_state(struct nabto_coap_server_requests* requests, struct nabto_coap_server_request* request, uint8_t* buffer, uint8_t* end)
+static uint8_t* nabto_coap_server_send_in_request_state(struct nabto_coap_server_requests* requests, struct nabto_coap_server_request* request, uint8_t* buffer, uint8_t* end, bool keepIfTooSmall)
 {
     (void)requests;
     uint8_t* ptr = buffer;
@@ -453,6 +456,9 @@ static uint8_t* nabto_coap_server_send_in_request_state(struct nabto_coap_server
 
         ptr = nabto_coap_encode_header(&header, ptr, end);
         ptr = nabto_coap_encode_varint_option(NABTO_COAP_OPTION_BLOCK1, request->block1Ack, ptr, end);
+        if (ptr == NULL && keepIfTooSmall) {
+            return NULL;
+        }
 
         request->hasBlock1Ack = false;
 
@@ -461,7 +467,7 @@ static uint8_t* nabto_coap_server_send_in_request_state(struct nabto_coap_server
     return NULL;
 }
 
-static uint8_t* nabto_coap_server_send_in_response_state(struct nabto_coap_server_requests* requests, struct nabto_coap_server_request* request, uint8_t* buffer, uint8_t* end)
+static uint8_t* nabto_coap_server_send_in_response_state(struct nabto_coap_server_requests* requests, struct nabto_coap_server_request* request, uint8_t* buffer, uint8_t* end, bool keepIfTooSmall)
 {
     uint8_t* ptr = buffer;
     struct nabto_coap_server_response* response = &request->response;
@@ -525,6 +531,9 @@ static uint8_t* nabto_coap_server_send_in_response_state(struct nabto_coap_serve
         payloadRestLength = blockSize;
     }
     ptr = nabto_coap_encode_payload(payloadRestStart, payloadRestLength, ptr, end);
+    if (ptr == NULL && keepIfTooSmall) {
+        return NULL;
+    }
 
     // The block is on the wire. A NON is never retransmitted, but it has
     // been sent, so RFC 7252 section 4.3 still lets the peer reject it
@@ -547,6 +556,28 @@ static uint8_t* nabto_coap_server_send_in_response_state(struct nabto_coap_serve
 }
 
 
+/**
+ * The notification of the observer has been sent, or dropped as if it
+ * was lost on the way. A CON is retransmitted when its timeout expires.
+ */
+static void nabto_coap_server_observer_sent(struct nabto_coap_server_requests* requests, struct nabto_coap_server_observer* observer)
+{
+    if (observer->notificationType == NABTO_COAP_TYPE_CON) {
+        observer->sendNow = false;
+        observer->waitingForAck = true;
+        observer->timeout = nabto_coap_server_stamp_now(requests);
+        observer->timeout += (requests->server->ackTimeout) << observer->retransmissions;
+        observer->retransmissions += 1;
+    } else {
+        // NON: no retransmission needed, clear notification state
+        observer->sendNow = false;
+        struct nabto_coap_server* server = requests->server;
+        server->allocator.free(observer->payload);
+        observer->payload = NULL;
+        observer->payloadLength = 0;
+    }
+}
+
 static uint8_t* nabto_coap_server_send_observer_notification(struct nabto_coap_server_requests* requests, struct nabto_coap_server_observer* observer, uint8_t* buffer, uint8_t* end)
 {
     uint8_t* ptr = buffer;
@@ -561,7 +592,8 @@ static uint8_t* nabto_coap_server_send_observer_notification(struct nabto_coap_s
 
     if (ptr == NULL) {
         // Not even the header fits. Leave observer state unchanged so
-        // the caller can retry on a larger buffer.
+        // the caller can retry on a larger buffer or drop it with
+        // nabto_coap_server_discard_send.
         return NULL;
     }
 
@@ -596,25 +628,20 @@ static uint8_t* nabto_coap_server_send_observer_notification(struct nabto_coap_s
         return nabto_coap_server_send_observer_notification(requests, observer, buffer, end);
     }
 
-    if (observer->notificationType == NABTO_COAP_TYPE_CON) {
-        observer->sendNow = false;
-        observer->waitingForAck = true;
-        observer->timeout = nabto_coap_server_stamp_now(requests);
-        observer->timeout += (requests->server->ackTimeout) << observer->retransmissions;
-        observer->retransmissions += 1;
-    } else {
-        // NON: no retransmission needed, clear notification state
-        observer->sendNow = false;
-        struct nabto_coap_server* server = requests->server;
-        server->allocator.free(observer->payload);
-        observer->payload = NULL;
-        observer->payloadLength = 0;
-    }
+    nabto_coap_server_observer_sent(requests, observer);
 
     return ptr;
 }
 
-uint8_t* nabto_coap_server_handle_send(struct nabto_coap_server_requests* requests, uint8_t* buffer, uint8_t* end)
+/**
+ * Write the next packet to the buffer. If it does not fit, an ACK, RST,
+ * error response or notification header is kept. A Block1 Continue or a
+ * response is kept with keepIfTooSmall, else it is taken as sent, which
+ * is what nabto_coap_server_handle_send has always done. A notification
+ * whose header fits but whose options or payload do not ends the
+ * observation either way, see nabto_coap_server_handle_send2.
+ */
+static uint8_t* nabto_coap_server_send_next(struct nabto_coap_server_requests* requests, uint8_t* buffer, uint8_t* end, bool keepIfTooSmall)
 {
     if (requests->errorConnection) {
         return nabto_coap_server_send_error(requests, buffer, end);
@@ -634,11 +661,11 @@ uint8_t* nabto_coap_server_handle_send(struct nabto_coap_server_requests* reques
              request->state == NABTO_COAP_SERVER_REQUEST_STATE_USER) &&
             request->hasBlock1Ack)
         {
-            return nabto_coap_server_send_in_request_state(requests, request, buffer, end);
+            return nabto_coap_server_send_in_request_state(requests, request, buffer, end, keepIfTooSmall);
         } else if (request->state == NABTO_COAP_SERVER_REQUEST_STATE_RESPONSE &&
                    request->response.sendNow)
         {
-            return nabto_coap_server_send_in_response_state(requests, request, buffer, end);
+            return nabto_coap_server_send_in_response_state(requests, request, buffer, end, keepIfTooSmall);
         }
         request = request->next;
     }
@@ -653,6 +680,76 @@ uint8_t* nabto_coap_server_handle_send(struct nabto_coap_server_requests* reques
     }
 
     return NULL;
+}
+
+uint8_t* nabto_coap_server_handle_send(struct nabto_coap_server_requests* requests, uint8_t* buffer, uint8_t* end)
+{
+    return nabto_coap_server_send_next(requests, buffer, end, false);
+}
+
+nabto_coap_error nabto_coap_server_handle_send2(struct nabto_coap_server_requests* requests, uint8_t* buffer, uint8_t* end, uint8_t** packetEnd)
+{
+    *packetEnd = NULL;
+    if (nabto_coap_server_next_event(requests) != NABTO_COAP_SERVER_NEXT_EVENT_SEND) {
+        return NABTO_COAP_ERROR_NO_PACKET;
+    }
+    uint8_t* ptr = nabto_coap_server_send_next(requests, buffer, end, true);
+    if (ptr == NULL) {
+        return NABTO_COAP_ERROR_BUFFER_TOO_SMALL;
+    }
+    *packetEnd = ptr;
+    return NABTO_COAP_ERROR_OK;
+}
+
+void nabto_coap_server_discard_send(struct nabto_coap_server_requests* requests)
+{
+    // The same packet as nabto_coap_server_handle_send picks.
+    if (requests->errorConnection) {
+        requests->errorConnection = NULL;
+        requests->errorCode = 0;
+        requests->errorMessageId = 0;
+        requests->errorPayload = NULL;
+        requests->errorPayloadLength = 0;
+        return;
+    }
+
+    if (requests->ackConnection) {
+        requests->ackConnection = NULL;
+        return;
+    }
+
+    if (requests->rstConnection) {
+        requests->rstConnection = NULL;
+        return;
+    }
+
+    struct nabto_coap_server_request* request = requests->requestsSentinel->next;
+    while(request != requests->requestsSentinel) {
+        if ((request->state == NABTO_COAP_SERVER_REQUEST_STATE_REQUEST ||
+             request->state == NABTO_COAP_SERVER_REQUEST_STATE_USER) &&
+            request->hasBlock1Ack)
+        {
+            request->hasBlock1Ack = false;
+            return;
+        } else if (request->state == NABTO_COAP_SERVER_REQUEST_STATE_RESPONSE &&
+                   request->response.sendNow)
+        {
+            // Without a buffer the response is marked as sent, so it is
+            // retransmitted, or expires if it is a NON, as if lost.
+            nabto_coap_server_send_in_response_state(requests, request, NULL, NULL, false);
+            return;
+        }
+        request = request->next;
+    }
+
+    struct nabto_coap_server_observer* obs = requests->observersSentinel->next;
+    while (obs != requests->observersSentinel) {
+        if (obs->sendNow) {
+            nabto_coap_server_observer_sent(requests, obs);
+            return;
+        }
+        obs = obs->next;
+    }
 }
 
 void nabto_coap_server_free_request(struct nabto_coap_server_request* request)
