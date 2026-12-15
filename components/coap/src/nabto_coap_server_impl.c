@@ -379,7 +379,8 @@ uint8_t* nabto_coap_server_send_ack(struct nabto_coap_server_requests* requests,
 
     ptr = nabto_coap_encode_header(&header, ptr, end);
     if (ptr == NULL) {
-        // Buffer too small, keep the slot so the caller can retry on a larger buffer.
+        // Buffer too small. Keep the slot, the caller can retry on a
+        // larger buffer or drop it with nabto_coap_server_discard_send.
         return NULL;
     }
 
@@ -400,7 +401,8 @@ uint8_t* nabto_coap_server_send_rst(struct nabto_coap_server_requests* requests,
 
     ptr = nabto_coap_encode_header(&header, ptr, end);
     if (ptr == NULL) {
-        // Buffer too small, keep the slot so the caller can retry on a larger buffer.
+        // Buffer too small. Keep the slot, the caller can retry on a
+        // larger buffer or drop it with nabto_coap_server_discard_send.
         return NULL;
     }
 
@@ -424,7 +426,8 @@ uint8_t* nabto_coap_server_send_error(struct nabto_coap_server_requests* request
 
     ptr = nabto_coap_encode_payload(requests->errorPayload, requests->errorPayloadLength, ptr, end);
     if (ptr == NULL) {
-        // Buffer too small, keep the slot so the caller can retry on a larger buffer.
+        // Buffer too small. Keep the slot, the caller can retry on a
+        // larger buffer or drop it with nabto_coap_server_discard_send.
         return NULL;
     }
 
@@ -547,6 +550,28 @@ static uint8_t* nabto_coap_server_send_in_response_state(struct nabto_coap_serve
 }
 
 
+/**
+ * The notification of the observer has been sent, or dropped as if it
+ * was lost on the way. A CON is retransmitted when its timeout expires.
+ */
+static void nabto_coap_server_observer_sent(struct nabto_coap_server_requests* requests, struct nabto_coap_server_observer* observer)
+{
+    if (observer->notificationType == NABTO_COAP_TYPE_CON) {
+        observer->sendNow = false;
+        observer->waitingForAck = true;
+        observer->timeout = nabto_coap_server_stamp_now(requests);
+        observer->timeout += (requests->server->ackTimeout) << observer->retransmissions;
+        observer->retransmissions += 1;
+    } else {
+        // NON: no retransmission needed, clear notification state
+        observer->sendNow = false;
+        struct nabto_coap_server* server = requests->server;
+        server->allocator.free(observer->payload);
+        observer->payload = NULL;
+        observer->payloadLength = 0;
+    }
+}
+
 static uint8_t* nabto_coap_server_send_observer_notification(struct nabto_coap_server_requests* requests, struct nabto_coap_server_observer* observer, uint8_t* buffer, uint8_t* end)
 {
     uint8_t* ptr = buffer;
@@ -561,7 +586,8 @@ static uint8_t* nabto_coap_server_send_observer_notification(struct nabto_coap_s
 
     if (ptr == NULL) {
         // Not even the header fits. Leave observer state unchanged so
-        // the caller can retry on a larger buffer.
+        // the caller can retry on a larger buffer or drop it with
+        // nabto_coap_server_discard_send.
         return NULL;
     }
 
@@ -596,20 +622,7 @@ static uint8_t* nabto_coap_server_send_observer_notification(struct nabto_coap_s
         return nabto_coap_server_send_observer_notification(requests, observer, buffer, end);
     }
 
-    if (observer->notificationType == NABTO_COAP_TYPE_CON) {
-        observer->sendNow = false;
-        observer->waitingForAck = true;
-        observer->timeout = nabto_coap_server_stamp_now(requests);
-        observer->timeout += (requests->server->ackTimeout) << observer->retransmissions;
-        observer->retransmissions += 1;
-    } else {
-        // NON: no retransmission needed, clear notification state
-        observer->sendNow = false;
-        struct nabto_coap_server* server = requests->server;
-        server->allocator.free(observer->payload);
-        observer->payload = NULL;
-        observer->payloadLength = 0;
-    }
+    nabto_coap_server_observer_sent(requests, observer);
 
     return ptr;
 }
@@ -653,6 +666,57 @@ uint8_t* nabto_coap_server_handle_send(struct nabto_coap_server_requests* reques
     }
 
     return NULL;
+}
+
+void nabto_coap_server_discard_send(struct nabto_coap_server_requests* requests)
+{
+    // The same packet as nabto_coap_server_handle_send picks.
+    if (requests->errorConnection) {
+        requests->errorConnection = NULL;
+        requests->errorCode = 0;
+        requests->errorMessageId = 0;
+        requests->errorPayload = NULL;
+        requests->errorPayloadLength = 0;
+        return;
+    }
+
+    if (requests->ackConnection) {
+        requests->ackConnection = NULL;
+        return;
+    }
+
+    if (requests->rstConnection) {
+        requests->rstConnection = NULL;
+        return;
+    }
+
+    struct nabto_coap_server_request* request = requests->requestsSentinel->next;
+    while(request != requests->requestsSentinel) {
+        if ((request->state == NABTO_COAP_SERVER_REQUEST_STATE_REQUEST ||
+             request->state == NABTO_COAP_SERVER_REQUEST_STATE_USER) &&
+            request->hasBlock1Ack)
+        {
+            request->hasBlock1Ack = false;
+            return;
+        } else if (request->state == NABTO_COAP_SERVER_REQUEST_STATE_RESPONSE &&
+                   request->response.sendNow)
+        {
+            // Without a buffer the response is marked as sent, so it is
+            // retransmitted, or expires if it is a NON, as if lost.
+            nabto_coap_server_send_in_response_state(requests, request, NULL, NULL);
+            return;
+        }
+        request = request->next;
+    }
+
+    struct nabto_coap_server_observer* obs = requests->observersSentinel->next;
+    while (obs != requests->observersSentinel) {
+        if (obs->sendNow) {
+            nabto_coap_server_observer_sent(requests, obs);
+            return;
+        }
+        obs = obs->next;
+    }
 }
 
 void nabto_coap_server_free_request(struct nabto_coap_server_request* request)
